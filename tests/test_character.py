@@ -275,3 +275,19 @@ def test_overlapping_tints(tmp_path, recipe):
     second, _ = invoke(tmp_path, recipe, "--only", "corners")
     result = Character((second / "character.glb").read_bytes())
     np.testing.assert_array_equal(result.parts[0].colors[1], [1, 0, 0.5])
+
+
+def test_reversed_winding_lights_both_sides(tmp_path, recipe):
+    from image_to_3dlab.character import View
+    from image_to_3dlab.character_mesh import Character
+
+    model = Character((tmp_path / "base.glb").read_bytes())
+    model.doc["materials"] = [{"doubleSided": True}]
+    part = model.parts[0]
+    part.part["material"] = 0
+    view = View.model_validate(recipe["view"], strict=False)
+    first = np.asarray(model.angles(view, side=64))
+    part.faces = part.faces[:, ::-1]
+    part.normals *= -1
+    second = np.asarray(model.angles(view, side=64))
+    np.testing.assert_allclose(first, second, atol=1)
