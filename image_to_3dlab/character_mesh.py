@@ -189,11 +189,11 @@ class Character:
         self.doc["buffers"][0]["byteLength"] = len(output)
         return build_glb(self.doc, bytes(output))
 
-    def angles(self, view, side=384):
+    def angles(self, view, side=384, *, degrees=(-45, 0, 60), lit=True):
         textures = {}
         photos = []
-        for degrees in (-45, 0, 60):
-            a = np.radians(degrees)
+        for angle in degrees:
+            a = np.radians(angle)
             rotation = np.array(
                 [[np.cos(a), 0, np.sin(a)], [0, -1, 0], [-np.sin(a), 0, np.cos(a)]]
             )
@@ -206,7 +206,7 @@ class Character:
             xy = side * (0.5 + triangles[:, :, :2] / view.width)
             face, bary = rasterize(xy, -triangles[:, :, 2], (side, side), chunk=128)
             if (face < 0).all():
-                raise ValueError(f"empty view at {degrees} degrees")
+                raise ValueError(f"empty view at {angle} degrees")
             image = np.full((side, side, 3), [242, 237, 226], dtype=np.uint8)
             start = 0
             for part in self.parts:
@@ -245,8 +245,15 @@ class Character:
                     tex = textures[index]
                     uv = ((interpolate(part.uv) % 1) * tex.shape[1::-1]).astype(int)
                     color *= (tex[uv[:, 1], uv[:, 0]] / 255) ** 2.2
-                light = (interpolate(part.normals) @ rotation) @ [-0.4, -0.55, 0.72]
-                color *= 0.57 + 0.55 * np.maximum(light[:, None], 0)
+                if lit:
+                    normals = interpolate(part.normals) @ rotation
+                    if mat.get("doubleSided"):
+                        # Pixel Y points down, so front triangles wind clockwise here.
+                        a, b, c = triangles[face[pixels]].transpose(1, 0, 2)
+                        back = np.cross(b - a, c - a)[:, 2] > 0
+                        normals[back] *= -1
+                    light = normals @ [-0.4, -0.55, 0.72]
+                    color *= 0.57 + 0.55 * np.maximum(light[:, None], 0)
                 image[pixels] = 255 * np.clip(color, 0, 1) ** (1 / 2.2)
             photos.append(image)
         return Image.fromarray(np.hstack(photos))
