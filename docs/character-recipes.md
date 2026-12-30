@@ -48,7 +48,11 @@ Omit both profile fields for a front-only fit.
 The command looks for an eye pair and a mouth on the artwork before starting Studio.
 It then searches the top of the mesh for the same landmarks and locates the nose surface.
 For a tall hat or a cropped mesh, supply a `view` centred on the face to change the search area.
-The fit expects the central facial features on one continuous skinned primitive facing positive Z.
+Keep the central facial features on one continuous skinned primitive with Y up.
+The fitter tries cameras on +Z, +X, -X and -Z in order until it finds an eye pair.
+The skeleton stays in game coordinates.
+For one portrait without profiles, it also tries to correct a tilt by 20 degrees in either direction when the upright search finds no pair.
+It requires one clear result and rejects competing pairs.
 Turned poses, unusual eye shapes, multiple faces and an indistinct mouth can prevent detection.
 Try a clear frontal drawing if the fit fails.
 
@@ -57,7 +61,10 @@ It rejects unsafe triangles and keeps the best measured shape, including the ori
 It maps the artwork onto existing triangles and renders two texture strengths from the exported GLBs.
 The output retains the original skin and animation.
 The face has a fixed expression.
-Its separate material uses the new base colour and does not transfer special surface maps.
+The face material adds a base colour atlas and keeps the existing UVs for normal and roughness maps.
+The fitter leaves hidden triangles on their original material and fades the paint near occlusion boundaries.
+Inspect hair, glasses and the corners of the mouth at close range.
+A drawing can still cast markings onto visible surfaces that do not match the outline.
 
 Open `comparison.png` to see the aligned drawing, previous render and selected render from left to right.
 Check the textured result from other directions in `angles.png` and in a moving GLB viewer.
@@ -70,6 +77,26 @@ The comparison uses the same drawing that supplies texture, so it cannot indepen
 If neither candidate improves on the input render, the current selection stays unchanged.
 The face pass runs after any manual brushes.
 Run manual `--only` edits in their own output directory and use the accepted GLB as the input for a separate automatic fit.
+
+## Verify game movement
+
+Use the exact original rig and the fitted GLB whose path the command printed.
+
+```sh
+uv run python -m image_to_3dlab.motion_check hero.glb output/fit/RUN_ID/character.glb > motion.json
+```
+
+The check compares triangles, skin weights, joints, inverse bind matrices and animation data.
+It samples edited vertices and unchanged vertices across the skeleton at the union of each clip's key times.
+It fails on a frozen sample, a changed animation or drift of at least one micrometre on an unchanged sample.
+Check the vertex counts, clip duration and endpoint offset in the JSON report.
+For joints named LeftFoot, RightFoot or corresponding toe joints, the contact estimate uses horizontal travel of vertices close to the floor.
+Use this estimate to inspect an in-place walk with the game controller.
+It cannot measure foot sliding in the game without the controller speed and terrain.
+
+Use a single skin with at most four influences, distinct clip names, and STEP or LINEAR translation, rotation and scale tracks.
+The check assumes glTF metres and Y up.
+It does not evaluate morph targets, judge gait quality or create new moves.
 
 ## Start with a rig
 
@@ -109,8 +136,11 @@ The input paths below are relative to the recipe file.
 
 The example dimensions illustrate a metre-scale character.
 Start with an empty `features` object to check the crop and find the brush positions on your own mesh.
-Use an animated GLB with one skinned mesh, indexed triangles, normals, float positions, plain separate attribute buffers and embedded images.
-The renderer uses mesh space with Y up and Z toward the front.
+Use an animated GLB with one skinned mesh, indexed triangles, normals and embedded images.
+The fitter reads separate or interleaved attributes, float or normalized integer positions and embedded WebP textures.
+Unpack compressed geometry and expand sparse attributes before use.
+Brush centres use mesh coordinates and mirror across X.
+The manual preview faces +Z.
 Supply `actor.provenance.json` beside the base or list the licence records in `"sources": ["body.provenance.json", "head.provenance.json"]`.
 All source terms still apply to the export.
 

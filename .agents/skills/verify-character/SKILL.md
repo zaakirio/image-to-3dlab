@@ -14,7 +14,7 @@ proof=$(mktemp -d)
 printf 'Proof directory %s\n' "$proof"
 git rev-parse HEAD > "$proof/revision"
 git status --short >> "$proof/revision"
-.venv/bin/python -m pytest -q -s --basetemp="$proof/fixture" tests/test_character.py tests/test_face_fit.py > "$proof/result.txt" 2>&1 || { cat "$proof/result.txt" && exit 1; }
+.venv/bin/python -m pytest -q -s --basetemp="$proof/fixture" tests/test_character.py tests/test_face_fit.py tests/test_motion_check.py > "$proof/result.txt" 2>&1 || { cat "$proof/result.txt" && exit 1; }
 tail -1 "$proof/result.txt"
 rm -r "$proof/fixture"
 test -s "$proof/result.txt"

@@ -35,3 +35,20 @@ Inspect the raw detection on the images, the before and after score, the selecte
 Check that a turned or blank picture with no eye pair leaves the pointer byte-identical.
 Record the source revision, rig, triangle count, clips and GLB validator result alongside the proof.
 A front-view score is a measurement against the input artwork and cannot prove artistic quality.
+
+## Game characters
+
+Run the same skill command for these controls.
+
+| Control | Expected observation |
+| --- | --- |
+| test_packed_game_character | Read interleaved, normalized positions and an embedded WebP texture |
+| test_single_roll_solution and test_lower_vote_second_face_and_nose_shadow | Require one tilt solution, reject two faces and skip nose shadows |
+| test_sideways_rig_does_not_rotate_skeleton | Find eyes along +X and leave mesh positions unchanged |
+| test_face_atlas_keeps_detail_maps and test_occluded_skin_keeps_its_material | Keep existing texture coordinates and exclude hidden triangles |
+| test_motion_cli and test_frozen_walk | Accept the edit, detect one centimetre of changed motion and reject a frozen clip |
+
+Run [the movement check](../../../docs/character-recipes.md#verify-game-movement) for each private pair.
+Compare the two file hashes with the original and exported GLBs.
+Inspect walk and idle from matching angles and phases when both clips exist.
+Record sampled body drift and any visible artefacts separately.
