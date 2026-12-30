@@ -291,3 +291,72 @@ def test_reversed_winding_lights_both_sides(tmp_path, recipe):
     part.normals *= -1
     second = np.asarray(model.angles(view, side=64))
     np.testing.assert_allclose(first, second, atol=1)
+
+
+def test_packed_game_character(tmp_path, recipe):
+    from io import BytesIO
+
+    from image_to_3dlab.character_mesh import Character
+
+    path = tmp_path / "base.glb"
+    doc, binary = parse_glb(path.read_bytes())
+    vertices = np.array(
+        [
+            [-32768, -32767, 0, 0, 0, 0, 32767, 0, 0, 0],
+            [32767, -32767, 0, 0, 0, 0, 32767, 0, -1, 0],
+            [0, 32767, 0, 0, 0, 0, 32767, 0, 0, -1],
+        ],
+        dtype="<i2",
+    )
+    part = doc["meshes"][0]["primitives"][0]
+    doc["bufferViews"].append(
+        {
+            "buffer": 0,
+            "byteOffset": len(binary),
+            "byteLength": vertices.nbytes,
+            "byteStride": 20,
+        }
+    )
+    binary += vertices.tobytes()
+    for name, offset, component, kind in [
+        ("POSITION", 0, 5122, "VEC3"),
+        ("NORMAL", 8, 5122, "VEC3"),
+        ("TEXCOORD_0", 16, 5123, "VEC2"),
+    ]:
+        part["attributes"][name] = len(doc["accessors"])
+        doc["accessors"].append(
+            {
+                "bufferView": len(doc["bufferViews"]) - 1,
+                "componentType": component,
+                "type": kind,
+                "count": 3,
+                "normalized": True,
+                "byteOffset": offset,
+            }
+        )
+    buf = BytesIO()
+    Image.new("RGB", (2, 2), (220, 88, 44)).save(buf, format="WEBP", lossless=True)
+    doc["bufferViews"].append(
+        {"buffer": 0, "byteOffset": len(binary), "byteLength": len(buf.getvalue())}
+    )
+    binary += buf.getvalue()
+    doc["images"] = [
+        {"bufferView": len(doc["bufferViews"]) - 1, "mimeType": "image/webp"}
+    ]
+    doc["textures"] = [{"extensions": {"EXT_texture_webp": {"source": 0}}}]
+    doc["materials"] = [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]
+    part["material"] = 0
+    doc["buffers"][0]["byteLength"] = len(binary)
+    doc["extensionsUsed"] = doc["extensionsRequired"] = [
+        "EXT_texture_webp",
+        "KHR_mesh_quantization",
+    ]
+    path.write_bytes(build_glb(doc, binary))
+    folder, _ = invoke(tmp_path, recipe)
+    result = Character((folder / "character.glb").read_bytes())
+    assert result.binary.startswith(binary)
+    np.testing.assert_allclose(
+        result.parts[0].points, [[-1, -1, 0], [1, -1, 0], [0, 1.1, 0]]
+    )
+    np.testing.assert_allclose(result.parts[0].uv, [[0, 0], [1, 0], [0, 1]])
+    assert np.asarray(Image.open(folder / "angles.png"))[192, 576, 0] > 175
