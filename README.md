@@ -337,6 +337,8 @@ two models side by side in the same viewer.
 
 ## CLI
 
+[Character recipes](docs/character-recipes.md) let you revise one feature at a time and keep the rig and animations.
+
 <details>
 <summary><b>Command-line examples for each engine</b></summary>
 
