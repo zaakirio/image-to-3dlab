@@ -372,3 +372,13 @@ def test_occluded_skin_keeps_its_material():
     hidden = front - [0, 0, 0.4]
     triangles = np.stack([hidden, front])
     np.testing.assert_array_equal(visible_triangles(triangles, 128)[0], [False, True])
+
+
+def test_shallow_overlap_does_not_punch_holes_in_feature():
+    from image_to_3dlab.face_fit import visible_triangles
+
+    front = np.array([[0.15, 0.15, 1], [0.85, 0.15, 1], [0.5, 0.85, 1]])
+    overlap = front - [0, 0, 0.001]
+    overlap[0, 0] -= 0.1
+    triangles = np.stack([overlap, front])
+    np.testing.assert_array_equal(visible_triangles(triangles, 128)[0], [True, True])
