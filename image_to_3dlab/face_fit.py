@@ -1,0 +1,439 @@
+"""Fit portrait detail to the existing skinned surface in mesh space."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from io import BytesIO
+from itertools import combinations
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageOps
+from scipy.ndimage import gaussian_filter1d
+
+from .character_mesh import Character
+from .glb_turn import build_glb
+from .roblox_export import _append
+
+
+@dataclass
+class Marks:
+    eyes: np.ndarray
+    mouth: np.ndarray
+
+    @property
+    def middle(self):
+        return self.eyes.mean(axis=0)
+
+    @property
+    def span(self):
+        return self.eyes[1, 0] - self.eyes[0, 0]
+
+
+EYES = Path(cv2.data.haarcascades) / "haarcascade_eye.xml"
+
+
+def detect_eyes(rgb):
+    cascade = cv2.CascadeClassifier(str(EYES))
+    if cascade.empty():
+        raise ValueError("install OpenCV with its bundled eye cascade")
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    boxes, weights = cascade.detectMultiScale2(
+        gray, scaleFactor=1.07, minNeighbors=4, minSize=(14, 14)
+    )
+    return [
+        (x + w / 2, y + h / 2, w, int(v))
+        for (x, y, w, h), v in zip(boxes, weights, strict=True)
+    ]
+
+
+def landmarks(rgb, boxes):
+    """Choose a supported pair, then search below it for a horizontal lip or tooth edge."""
+    pairs = []
+    for a, b in combinations(sorted(boxes), 2):
+        span = b[0] - a[0]
+        if (
+            min(a[3], b[3]) >= 6
+            and 0.65 < a[2] / b[2] < 1.55
+            and 0.95 * max(a[2], b[2]) < span < 2.8 * min(a[2], b[2])
+            and abs(a[1] - b[1]) < 0.18 * span
+            and max(a[1], b[1]) + 1.08 * span < len(rgb)
+        ):
+            pairs.append((min(a[3], b[3]), a, b))
+    if not pairs:
+        raise ValueError(
+            "no reliable eye pair, use one upright frontal picture with both eyes visible"
+        )
+    votes, a, b = max(pairs)
+    if any(
+        v >= votes * 0.6 and l not in (a, b) and r not in (a, b) for v, l, r in pairs
+    ):
+        raise ValueError("ambiguous eye pairs, crop to a single face")
+    eyes = np.array([a[:2], b[:2]], float)
+    mid = eyes.mean(0)
+    span = b[0] - a[0]
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(float)
+    x, y = np.round(mid).astype(int)
+    width = int(0.29 * span)
+    lo, hi = int(y + 0.61 * span), int(y + 1.07 * span)
+    strip = gray[lo:hi, x - width : x + width + 1]
+    contrast = strip.std(axis=1) + abs(strip.mean(axis=1) - np.median(strip))
+    contrast = gaussian_filter1d(contrast, max(1, 0.035 * span))
+    if contrast.max() < 6:
+        raise ValueError("no distinct mouth below the eye pair")
+    return Marks(eyes, np.array([mid[0], lo + np.argmax(contrast)], float))
+
+
+def profile(right, left, rows):
+    """Outermost opaque point by scanline, with the nose facing right on both sides."""
+    curves = []
+    for alpha in (right, left[:, ::-1]):
+        mask = alpha[rows] > 127
+        if not mask.any(1).all():
+            raise ValueError("profile is missing part of the face")
+        edge = mask.shape[1] - 1 - mask[:, ::-1].argmax(1)
+        curves.append(edge - edge[0])
+    if np.max(np.abs(curves[0] - curves[1])) > 0.2 * (rows[-1] - rows[0]):
+        raise ValueError(
+            "profile outlines disagree, check alignment and facing direction"
+        )
+    return gaussian_filter1d(np.mean(curves, axis=0), max(1, len(rows) * 0.012))
+
+
+@dataclass
+class Reference:
+    image: np.ndarray
+    marks: Marks
+    hashes: dict
+    contour: np.ndarray | None
+
+    @property
+    def detector(self):
+        return {
+            "component": EYES.name,
+            "purpose": "eye localisation",
+            "sha256": sha256(EYES.read_bytes()).hexdigest(),
+            "version": cv2.__version__,
+            "license": "Intel License Agreement for Open Source Computer Vision Library",
+            "url": "https://github.com/opencv/opencv/blob/4.x/data/haarcascades/haarcascade_eye.xml",
+        }
+
+
+def read_reference(root, front, left=None, right=None):
+    hashes = {}
+
+    def read(key, file):
+        data = (root / file).read_bytes()
+        hashes[key] = sha256(data).hexdigest()
+        img = ImageOps.exif_transpose(Image.open(BytesIO(data))).convert("RGBA")
+        img.thumbnail((1800, 1800))
+        return img
+
+    source = read("front", front)
+    bg = Image.new("RGB", source.size, (242, 237, 226))
+    bg.paste(source, mask=source.getchannel("A"))
+    rgb = np.asarray(bg)
+    marks = landmarks(rgb, detect_eyes(rgb))
+    contour = None
+    if left or right:
+        if not (left and right):
+            raise ValueError("give both profile pictures")
+        l, r = read("left", left), read("right", right)
+        if l.size != source.size or r.size != source.size:
+            raise ValueError("profile and front pictures need matching framing")
+        rows = np.rint(marks.middle[1] + np.linspace(0, 1.04, 101) * marks.span).astype(
+            int
+        )
+        contour = (
+            profile(np.asarray(r)[:, :, 3], np.asarray(l)[:, :, 3], rows) / marks.span
+        )
+        if np.ptp(contour) < 0.06 or np.ptp(contour) > 0.8:
+            raise ValueError("use transparent aligned profile cutouts")
+    return Reference(rgb, marks, hashes, contour)
+
+
+def head_view(model):
+    from .character import View
+
+    p = np.concatenate([s.points for s in model.parts])
+    height = np.ptp(p[:, 1])
+    top = p[:, 1].max()
+    crown = p[p[:, 1] > top - height * 0.26]
+    center = np.median(crown, axis=0)
+    center[1] = top - 0.14 * height
+    return View(center=tuple(map(float, center)), width=float(height * 0.33))
+
+
+def render(model, view, size):
+    return np.asarray(model.angles(view, side=size, degrees=(0,), lit=False))
+
+
+@dataclass
+class Frame:
+    # All local distances are measured in eye separations, with Y down.
+    origin: np.ndarray
+    scale: float
+    mouth: float
+    part: int
+
+    def local(self, points):
+        return (points - self.origin) * np.array([1, -1, 1]) / self.scale
+
+
+def locate(model, view):
+    size = 512
+    rgb = render(model, view, size)
+    marks = landmarks(rgb, detect_eyes(rgb))
+    origin = np.array(view.center)
+    origin[:2] += (marks.middle / size - 0.5) * view.width * [1, -1]
+    scale = view.width * marks.span / size
+    frame = Frame(origin, scale, (marks.mouth[1] - marks.middle[1]) / marks.span, 0)
+    # The nose is the foremost surface between the eyes and the mouth.
+    candidates = []
+    for i, part in enumerate(model.parts):
+        x, y, _ = frame.local(part.points).T
+        central = (abs(x) < 0.22) & (y > 0.18) & (y < 0.7)
+        if central.any():
+            candidates.append((part.points[central, 2].max(), i))
+    if not candidates:
+        raise ValueError("no nose surface below eyes")
+    frame.origin[2], frame.part = max(candidates)
+    return frame
+
+
+def outline(local):
+    x, y, z = local.T
+    keep = (z > -0.95) & (abs(x) < 0.26) & (y >= -0.03) & (y < 1.07)
+    bins = np.clip(np.rint(y[keep] * 100 / 1.04).astype(int), 0, 100)
+    depths = np.full(101, -np.inf)
+    np.maximum.at(depths, bins, z[keep])
+    supported = np.flatnonzero(np.isfinite(depths))
+    if len(supported) < 20 or supported[0] > 6 or supported[-1] < 94:
+        raise ValueError("insufficient geometry from bridge to lips")
+    smoothed = gaussian_filter1d(
+        np.interp(np.arange(101), supported, depths[supported]), 2
+    )
+    return smoothed - smoothed[0]
+
+
+def falloff(distance, inner, outer):
+    u = np.clip((outer - distance) / (outer - inner), 0, 1)
+    return u * u * (3 - 2 * u)
+
+
+def fit_shape(part, frame, reference):
+    """Try progressively smaller displacements and keep the best safe landmark fit."""
+    local = frame.local(part.points)
+    x, y, z = local.T
+    target = (
+        reference.marks.mouth[1] - reference.marks.middle[1]
+    ) / reference.marks.span
+    move = np.clip(target - frame.mouth, -0.1, 0.1)
+    weight = falloff(np.hypot(x / 0.72, (y - frame.mouth) / 0.46), 0.19, 1) * falloff(
+        abs(z), 0.38, 0.8
+    )
+    delta = np.zeros_like(local)
+    delta[:, 1] = -weight * move
+    if reference.contour is not None:
+        residual = gaussian_filter1d(reference.contour - outline(local), 5)
+        depth = np.interp(y, np.linspace(0, 1.04, 101), np.clip(residual, -0.10, 0.10))
+        delta[:, 2] = (
+            depth
+            * falloff(abs(x), 0.09, 0.60)
+            * falloff(abs(z), 0.38, 0.8)
+            * falloff(abs(y - 0.64), 0.33, 0.49)
+        )
+    faces = part.faces[(delta != 0).any(1)[part.faces].any(1)]
+
+    lips = (np.abs(x) < 0.16) & (abs(y - frame.mouth) < 0.08) & (z > -0.6)
+    if not lips.any():
+        raise ValueError("no geometry under the mouth landmark")
+
+    def error(points):
+        shift = np.median((part.points[lips, 1] - points[lips, 1]) / frame.scale)
+        value = abs(target - frame.mouth - shift)
+        if reference.contour is not None:
+            value += np.mean(abs(reference.contour - outline(frame.local(points))))
+        return float(value)
+
+    best = error(part.points)
+    info = {"before": best, "factor": 0, "trials": []}
+    accepted = part.points
+    for factor in (1.0, 0.65, 0.35, 0.15):
+        trial = (part.points + delta * frame.scale * factor).astype("f")
+        bad, why = part.distortion(trial, faces)
+        if bad.any():
+            info["trials"].append({"factor": factor, "rejected": why})
+            continue
+        score = error(trial)
+        info["trials"].append({"factor": factor, "error": score})
+        if score < best:
+            best, accepted, info["factor"] = score, trial, factor
+    info["after"] = best
+    info["moved"] = int((part.points != accepted).any(axis=1).sum())
+    part.points = accepted
+    return info
+
+
+def _buffer(doc, output, data, target=None):
+    output.extend(b"\0" * (-len(output) % 4))
+    view = {"buffer": 0, "byteOffset": len(output), "byteLength": len(data)}
+    if target:
+        view["target"] = target
+    doc["bufferViews"].append(view)
+    output.extend(data)
+    return len(doc["bufferViews"]) - 1
+
+
+def _indices(doc, output, faces):
+    indices = faces.ravel().astype("<u4")
+    view = _buffer(doc, output, indices.tobytes(), 34963)
+    doc["accessors"].append(
+        {
+            "bufferView": view,
+            "componentType": 5125,
+            "type": "SCALAR",
+            "count": len(indices),
+        }
+    )
+    return len(doc["accessors"]) - 1
+
+
+def paint(data, frame, view, texture):
+    """Partition existing indices. Both draws share positions, normals and skin weights."""
+    model = Character(data)
+    doc = model.doc
+    part = model.parts[frame.part]
+    output = bytearray(model.binary)
+    x, y, z = frame.local(part.points).T
+    uv = (part.points[:, :2] - view.center[:2]) * [1, -1] / view.width + 0.5
+    eligible = (abs(x) < 1.07) & (y > -0.74) & (y < 1.25) & (z > -0.95) & (z < 0.22)
+    chosen = eligible[part.faces].all(axis=1)
+    if not chosen.any():
+        raise ValueError("no face triangles under reference")
+    stream = BytesIO()
+    Image.fromarray(texture).save(stream, format="PNG")
+    doc.setdefault("images", []).append(
+        {"mimeType": "image/png", "bufferView": _buffer(doc, output, stream.getvalue())}
+    )
+    doc.setdefault("textures", []).append({"source": len(doc["images"]) - 1})
+    source = part.part
+    old = doc["materials"][source["material"]] if "material" in source else {}
+    pbr = old.get("pbrMetallicRoughness", {})
+    atlas = {"index": len(doc["textures"]) - 1}
+    material = {
+        "doubleSided": old.get("doubleSided", False),
+        "pbrMetallicRoughness": {
+            "baseColorTexture": atlas,
+            "metallicFactor": pbr.get("metallicFactor", 0),
+            "roughnessFactor": pbr.get("roughnessFactor", 1),
+        },
+    }
+    if (
+        old.get("emissiveTexture") == pbr.get("baseColorTexture")
+        and "emissiveFactor" in old
+    ):
+        material.update(emissiveTexture=atlas, emissiveFactor=old["emissiveFactor"])
+    doc.setdefault("materials", []).append(material)
+    attr = dict(source["attributes"])
+    attr.pop("COLOR_0", None)
+    attr["TEXCOORD_0"] = _append(doc, output, uv, "VEC2")
+    doc["bufferViews"][-1]["target"] = 34962
+    face = {
+        **source,
+        "indices": _indices(doc, output, part.faces[chosen]),
+        "attributes": attr,
+        "material": len(doc["materials"]) - 1,
+    }
+    primitives = doc["meshes"][0]["primitives"]
+    if chosen.all():
+        primitives[frame.part] = face
+    else:
+        source["indices"] = _indices(doc, output, part.faces[~chosen])
+        primitives.append(face)
+    doc["buffers"][0]["byteLength"] = len(output)
+    return build_glb(doc, bytes(output))
+
+
+def align(reference, frame, view, size):
+    axis = reference.marks.eyes[1] - reference.marks.eyes[0]
+    px = (np.arange(size) + 0.5) / size - 0.5
+    x, y = np.meshgrid(px, px)
+    x *= view.width / frame.scale
+    y = y * view.width / frame.scale + (frame.origin[1] - view.center[1]) / frame.scale
+    u, v = reference.marks.middle
+    target = cv2.remap(
+        reference.image,
+        (u + axis[0] * x - axis[1] * y).astype("f"),
+        (v + axis[1] * x + axis[0] * y).astype("f"),
+        cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    # Keep sideburns, chin, hair and the boundary of the new UV chart untouched.
+    eyes = falloff(np.hypot((abs(x) - 0.48) / 0.54, (y + 0.11) / 0.55), 0.71, 1)
+    center = falloff(np.hypot(x / 0.79, (y - 0.46) / 0.77), 0.79, 1)
+    return target, np.maximum(eyes, center)
+
+
+def error(rgb, target, mask):
+    """Mean absolute colour difference, in 8-bit levels, over a fixed face region."""
+    return float(np.average(abs(rgb.astype(float) - target).mean(axis=2), weights=mask))
+
+
+def fit(data, reference, view, folder):
+    from .character import View
+
+    model = Character(data)
+    frame = locate(model, view or head_view(model))
+    center = frame.origin.copy()
+    center[1] -= 0.25 * frame.scale
+    center[2] -= 0.55 * frame.scale
+    portrait = View(center=tuple(map(float, center)), width=float(frame.scale * 2.7))
+    side = 384
+    target, mask = align(reference, frame, portrait, side)
+    baseline = render(model, portrait, side)
+    before = best = error(baseline, target, mask)
+    shape = fit_shape(model.parts[frame.part], frame, reference)
+    shaped = model.export()
+    size = 768
+    base = render(Character(shaped), portrait, size)
+    detail, blend = align(reference, frame, portrait, size)
+    # Match the local palette to avoid a band of different skin colour in profile.
+    skin = blend > 0.6
+    offset = np.median(base[skin], axis=0) - np.median(detail[skin], axis=0)
+    detail = np.clip(detail + offset, 0, 255)
+    trials = []
+    winner = None
+    for amount in (0.65, 1.0):
+        texture = np.clip(
+            base + amount * blend[:, :, None] * (detail - base), 0, 255
+        ).astype("uint8")
+        candidate = paint(shaped, frame, portrait, texture)
+        image = render(Character(candidate), portrait, side)
+        score = error(image, target, mask)
+        trials.append({"strength": amount, "error": score})
+        if score < best:
+            best = score
+            winner = (candidate, image, amount)
+    if winner is None:
+        raise ValueError("no candidate improved on the original face")
+    glb, image, strength = winner
+    Image.fromarray(np.hstack([target, baseline, image])).save(
+        folder / "comparison.png"
+    )
+    report = {
+        "references": reference.hashes,
+        "reference_size": list(reference.image.shape[1::-1]),
+        "view": portrait.model_dump(mode="json"),
+        "metric": "weighted mean absolute RGB error, 0 to 255, lower is better",
+        "reference_eyes": reference.marks.eyes.tolist(),
+        "reference_mouth": reference.marks.mouth.tolist(),
+        "eye_span": float(frame.scale),
+        "primitive": frame.part,
+        "shape": shape,
+        "before": before,
+        "after": best,
+        "strength": strength,
+        "trials": trials,
+    }
+    return glb, portrait, report

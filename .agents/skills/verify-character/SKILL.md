@@ -14,7 +14,7 @@ proof=$(mktemp -d)
 printf 'Proof directory %s\n' "$proof"
 git rev-parse HEAD > "$proof/revision"
 git status --short >> "$proof/revision"
-.venv/bin/python -m pytest -q -s --basetemp="$proof/fixture" tests/test_character.py > "$proof/result.txt" 2>&1 || { cat "$proof/result.txt" && exit 1; }
+.venv/bin/python -m pytest -q -s --basetemp="$proof/fixture" tests/test_character.py tests/test_face_fit.py > "$proof/result.txt" 2>&1 || { cat "$proof/result.txt" && exit 1; }
 tail -1 "$proof/result.txt"
 rm -r "$proof/fixture"
 test -s "$proof/result.txt"
@@ -23,4 +23,5 @@ test -s "$proof/result.txt"
 Expect all tests to pass and the output to contain a run ID and file hashes for each successful CLI invocation.
 Keep the revision and result files together outside the checkout.
 The CLI tests wait for each child to exit and use a 30 second timeout.
+For real face fitting, follow the front picture and profile controls in FEATURES.md.
 For a real asset, record the recipe, base and GLB hashes plus comparable views with the same crop and lighting.

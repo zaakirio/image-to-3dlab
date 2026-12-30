@@ -337,7 +337,7 @@ two models side by side in the same viewer.
 
 ## CLI
 
-[Character recipes](docs/character-recipes.md) let you revise one feature at a time and keep the rig and animations.
+[Fit a face from one drawing](docs/character-recipes.md#fit-a-face-from-artwork) or [revise individual features](docs/character-recipes.md#tune-the-features) while keeping the rig and animations.
 
 <details>
 <summary><b>Command-line examples for each engine</b></summary>

@@ -4,6 +4,73 @@ Run a character recipe to sculpt an animated GLB and inspect three views.
 Each named feature has a brush and an ordered list of candidates.
 You can try new eyes without repeating generation, rigging or any other brush.
 
+## Fit a face from artwork
+
+Start with one upright, front-facing picture of one character.
+Use a full-body picture if you need Studio to build the rig.
+For an existing rig, a detailed portrait also works.
+
+```sh
+# Generate a new character using local Studio and an installed move.
+uv run python -m image_to_3dlab.character hero.png --move walk_woman --out output/new
+
+# Fit a portrait to an existing animated GLB and its hero.provenance.json.
+uv run python -m image_to_3dlab.character front.png --base hero.glb --out output/fit
+
+# Add two profile silhouettes for nose and lip depth.
+uv run python -m image_to_3dlab.character front.png --base hero.glb \
+  --left left.png --right right.png --out output/profiles
+```
+
+The first command requires the [local Studio setup](#start-with-pictures).
+The other commands use CPU processing and the eye detector bundled with OpenCV.
+No command provisions a cloud GPU.
+The GLB requirements are under [Start with a rig](#start-with-a-rig).
+
+Use transparent PNGs with the nose pointing left in the left picture and right in the right picture.
+Match the front picture's canvas, scale and eye height.
+Keep hair, hands and accessories clear of the nose outline.
+The profile fit uses the average of both outlines from the bridge to below the lips.
+The front picture provides colour and feature detail.
+
+You can also add a face pass to a JSON recipe.
+With a Studio input, use an empty `face` object to reuse the front picture.
+For an existing rig, use the following format.
+
+```json
+{
+  "base": "actor.glb",
+  "face": {"front": "front.png", "left": "left.png", "right": "right.png"}
+}
+```
+
+Omit both profile fields for a front-only fit.
+The command looks for an eye pair and a mouth on the artwork before starting Studio.
+It then searches the top of the mesh for the same landmarks and locates the nose surface.
+For a tall hat or a cropped mesh, supply a `view` centred on the face to change the search area.
+The fit expects the central facial features on one continuous skinned primitive facing positive Z.
+Turned poses, unusual eye shapes, multiple faces and an indistinct mouth can prevent detection.
+Try a clear frontal drawing if the fit fails.
+
+The command tests four mesh adjustments for mouth height and optional profile depth.
+It rejects unsafe triangles and keeps the best measured shape, including the original if needed.
+It maps the artwork onto existing triangles and renders two texture strengths from the exported GLBs.
+The output retains the original skin and animation.
+The face has a fixed expression.
+Its separate material uses the new base colour and does not transfer special surface maps.
+
+Open `comparison.png` to see the aligned drawing, previous render and selected render from left to right.
+Check the textured result from other directions in `angles.png` and in a moving GLB viewer.
+The face section of `report.json` records rejected shapes and trial scores.
+Shape error measures mouth height and optional profile differences in eye separations.
+Image error measures mean absolute RGB differences in the aligned front view, weighted toward the centre of facial features.
+Lower is better for both.
+The comparison uses the same drawing that supplies texture, so it cannot independently measure identity or animation quality.
+
+If neither candidate improves on the input render, the current selection stays unchanged.
+The face pass runs after any manual brushes.
+Run manual `--only` edits in their own output directory and use the accepted GLB as the input for a separate automatic fit.
+
 ## Start with a rig
 
 Use Linux or macOS and the project's Python 3.11 environment.

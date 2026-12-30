@@ -1,4 +1,4 @@
-"""Build and refine an animated character from a local JSON recipe."""
+"""Build or refine an animated character from a front picture or JSON recipe."""
 
 import argparse
 import fcntl
@@ -54,17 +54,28 @@ class StudioInput(Settings):
     move: str = Field(min_length=1)
 
 
+class FaceInput(Settings):
+    front: str | None = None
+    left: str | None = None
+    right: str | None = None
+
+
 class Recipe(Settings):
     base: str | None = None
     sources: list[str] = Field(default_factory=list)
     studio: StudioInput | None = None
-    view: View
-    features: dict[str, Feature]
+    face: FaceInput | None = None
+    view: View | None = None
+    features: dict[str, Feature] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def source(self):
         if bool(self.base) == bool(self.studio) or (self.studio and self.sources):
             raise ValueError("choose a base with its sources or a Studio input")
+        if not self.view and not self.face:
+            raise ValueError("provide a view or enable face fitting")
+        if self.face and not self.face.front and not self.studio:
+            raise ValueError("face fitting needs a front picture")
         return self
 
 
@@ -218,8 +229,26 @@ def sculpt(model, features, previous, patches, only):
     return results
 
 
-def run(path, out, only=None):
-    recipe = Recipe.model_validate_json(path.read_bytes())
+def run(path, out, only=None, *, base=None, move=None, left=None, right=None):
+    if base or move:
+        # CLI paths are relative to the caller, JSON paths to the recipe.
+        path = path.absolute()
+        face = FaceInput(
+            front=str(path),
+            left=str(left.absolute()) if left else None,
+            right=str(right.absolute()) if right else None,
+        )
+        recipe = Recipe(
+            base=str(base.absolute()) if base else None,
+            studio=StudioInput(image=str(path), move=move) if move else None,
+            face=face,
+        )
+    else:
+        if left or right:
+            raise ValueError(
+                "use --left and --right with a front picture and --base or --move"
+            )
+        recipe = Recipe.model_validate_json(path.read_bytes())
     root = path.resolve().parent
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -233,6 +262,20 @@ def run(path, out, only=None):
             ) from exc
         if only is not None and (only not in recipe.features or not pointer.exists()):
             raise ValueError("--only needs a known feature and a current export")
+        reference = None
+        if recipe.face:
+            from .face_fit import fit, read_reference
+
+            if only is not None:
+                raise ValueError(
+                    "--only cannot freeze an automatic face fit, edit the base recipe first"
+                )
+            reference = read_reference(
+                root,
+                recipe.face.front or recipe.studio.image,
+                recipe.face.left,
+                recipe.face.right,
+            )
         if recipe.studio:
             data, sources = studio_base(recipe.studio, root, out, only)
         else:
@@ -256,6 +299,10 @@ def run(path, out, only=None):
             with np.load(BytesIO(raw), allow_pickle=False) as archive:
                 patches = dict(archive)
             prior = json.loads(report)
+            if "face" in prior:
+                raise ValueError(
+                    "--only needs a previous run without automatic face fitting"
+                )
             previous = prior["features"]
             if base_hash != prior["base"] or list(previous) != list(recipe.features):
                 raise ValueError("--only needs the same base and ordered features")
@@ -264,12 +311,21 @@ def run(path, out, only=None):
         temp = Path(folder)
         np.savez_compressed(temp / "patches.npz", **patches)
         glb = model.export()
+        view = recipe.view
+        details = {}
+        if reference:
+            glb, view, details["face"] = fit(glb, reference, view, temp)
         (temp / "character.glb").write_bytes(glb)
         exported = Character(glb)
-        exported.angles(recipe.view).save(temp / "angles.png")
+        exported.angles(view).save(temp / "angles.png")
         save(
             temp / "report.json",
-            {"base": base_hash, "clips": exported.clips, "features": features},
+            {
+                "base": base_hash,
+                "clips": exported.clips,
+                "features": features,
+                **details,
+            },
         )
         save(temp / "recipe.json", recipe.model_dump(mode="json", exclude_unset=True))
         classes = {
@@ -285,6 +341,14 @@ def run(path, out, only=None):
                 "license": sources[0].get("license")
                 if len(sources) == 1
                 else {"name": "Multiple licenses, see sources"},
+                **(
+                    {
+                        "reference_sha256": reference.hashes,
+                        "components": [reference.detector],
+                    }
+                    if reference
+                    else {}
+                ),
                 "base_sha256": base_hash,
                 "sources": sources,
                 "output": {
@@ -304,7 +368,23 @@ def run(path, out, only=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("recipe", type=Path)
+    parser.add_argument("input", type=Path, help="JSON recipe or upright front picture")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--base",
+        type=Path,
+        help="Fit the front picture to an animated GLB with a licence record",
+    )
+    source.add_argument(
+        "--move",
+        help="Build and animate the picture in local Pixal3D Studio with this installed move",
+    )
+    parser.add_argument(
+        "--left", type=Path, help="Matching transparent left-facing profile"
+    )
+    parser.add_argument(
+        "--right", type=Path, help="Matching transparent right-facing profile"
+    )
     parser.add_argument(
         "--out", type=Path, required=True, help="Directory for this character's runs"
     )
@@ -313,7 +393,17 @@ def main():
     )
     args = parser.parse_args()
     try:
-        print(run(args.recipe, args.out, args.only))
+        print(
+            run(
+                args.input,
+                args.out,
+                args.only,
+                base=args.base,
+                move=args.move,
+                left=args.left,
+                right=args.right,
+            )
+        )
     except (OSError, ValueError, RuntimeError, KeyError, IndexError) as exc:
         parser.error(str(exc))
 
