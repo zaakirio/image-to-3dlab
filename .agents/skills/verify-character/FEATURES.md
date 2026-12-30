@@ -45,7 +45,7 @@ Run the same skill command for these controls.
 | test_packed_game_character | Read interleaved, normalized positions and an embedded WebP texture |
 | test_single_roll_solution and test_lower_vote_second_face_and_nose_shadow | Require one tilt solution, reject two faces and skip nose shadows |
 | test_sideways_rig_does_not_rotate_skeleton | Find eyes along +X and leave mesh positions unchanged |
-| test_face_atlas_keeps_detail_maps and test_occluded_skin_keeps_its_material | Keep existing texture coordinates and exclude hidden triangles |
+| test_face_atlas_keeps_detail_maps, test_occluded_skin_keeps_its_material and test_shallow_overlap_does_not_punch_holes_in_feature | Keep existing UVs and distinguish shallow folds from hidden triangles |
 | test_motion_cli and test_frozen_walk | Accept the edit, detect one centimetre of changed motion and reject a frozen clip |
 
 Run [the movement check](../../../docs/character-recipes.md#verify-game-movement) for each private pair.

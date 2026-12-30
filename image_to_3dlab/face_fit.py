@@ -368,12 +368,17 @@ def _indices(doc, output, faces):
 def visible_triangles(triangles, size):
     """Leave obscured triangles on their own UVs to avoid painting through hair."""
     xy = triangles[:, :, :2] * size
-    face, _ = rasterize(xy, -triangles[:, :, 2], (size, size), chunk=128)
-    count = np.bincount(face[face >= 0], minlength=len(xy))
-    a, b, c = xy.transpose(1, 0, 2)
-    u, v = b - a, c - a
-    area = abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]) / 2
-    return (count > 0) & (count + 1 >= 0.70 * area), face
+    face, weights = rasterize(xy, -triangles[:, :, 2], (size, size), chunk=128)
+    depth = np.sum(triangles[face, :, 2] * weights, axis=2)
+    depth[face < 0] = -np.inf
+    # Pixel coverage misses tiny facets and shallow folds in the lips and eyes.
+    # Compare depth at each corner and the centre in units of portrait width.
+    points = np.concatenate([triangles, triangles.mean(axis=1, keepdims=True)], axis=1)
+    u, v = np.clip((points[:, :, :2] * size).astype(int), 0, size - 1).transpose(
+        2, 0, 1
+    )
+    behind = depth[v, u] - points[:, :, 2] > 0.04
+    return ~behind[:, 3] & (behind[:, :3].sum(1) < 2), face
 
 
 def projection(model, frame, view, size):
@@ -395,7 +400,10 @@ def projection(model, frame, view, size):
     # Fade into the original albedo on both sides of any occlusion boundary.
     region = np.zeros(len(triangles) + 1, np.uint8)
     region[start : start + len(chosen)] = chosen
-    distance = cv2.distanceTransform(region[pixels], cv2.DIST_L2, 5)
+    coverage = cv2.morphologyEx(
+        region[pixels], cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)
+    )
+    distance = cv2.distanceTransform(coverage, cv2.DIST_L2, 5)
     feather = 1 - falloff(distance, 1, size * 0.042)
     return projected[frame.part][:, :2], chosen, feather
 
@@ -465,6 +473,11 @@ def align(reference, frame, view, size):
         borderMode=cv2.BORDER_REPLICATE,
     )
     # Keep sideburns, chin, hair and the boundary of the new UV chart untouched.
+    if reference.contour is not None:
+        # A registered three-view set can supply the full brow and lash outline.
+        eyes = falloff(np.hypot((abs(x) - 0.48) / 0.54, (y + 0.11) / 0.55), 0.71, 1)
+        center = falloff(np.hypot(x / 0.79, (y - 0.46) / 0.77), 0.79, 1)
+        return target, np.maximum(eyes, center)
     eyes = falloff(np.hypot((abs(x) - 0.46) / 0.45, (y + 0.05) / 0.47), 0.53, 1)
     center = falloff(np.hypot(x / 0.67, (y - 0.44) / 0.78), 0.65, 1)
     mouth = (reference.marks.mouth[1] - v) / reference.marks.span
