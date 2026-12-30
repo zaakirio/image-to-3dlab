@@ -1,8 +1,11 @@
 import json
+import struct
 import subprocess
 import sys
+
 import pytest
 from test_face_fit import head
+
 from image_to_3dlab.character_mesh import Character
 from image_to_3dlab.glb_turn import build_glb
 
@@ -21,12 +24,12 @@ def test_motion_cli(tmp_path):
     assert report["changed_vertices"] == 1
     assert report["clips"]["walk"]["max_body_drift_m"] == 0
     assert report["clips"]["walk"]["max_edited_travel_m"] == 1
+    model = Character(out.read_bytes())
     item = model.doc["animations"][0]["samplers"][0]["output"]
     offset = model.doc["bufferViews"][model.doc["accessors"][item]["bufferView"]][
         "byteOffset"
     ]
     binary = bytearray(model.binary)
-    import struct
 
     struct.pack_into("<f", binary, offset, 0.01)
     out.write_bytes(build_glb(model.doc, bytes(binary)))
