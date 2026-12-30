@@ -363,3 +363,12 @@ def test_face_atlas_keeps_detail_maps(tmp_path):
     assert mat["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"] == 1
     assert result.parts[-1].part["attributes"]["TEXCOORD_0"] == uv
     assert not np.allclose(result.parts[-1].uv, coords)
+
+
+def test_occluded_skin_keeps_its_material():
+    from image_to_3dlab.face_fit import visible_triangles
+
+    front = np.array([[0.15, 0.15, 1], [0.85, 0.15, 1], [0.5, 0.85, 1]])
+    hidden = front - [0, 0, 0.4]
+    triangles = np.stack([hidden, front])
+    np.testing.assert_array_equal(visible_triangles(triangles, 128), [False, True])
