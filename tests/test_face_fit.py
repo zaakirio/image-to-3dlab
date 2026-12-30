@@ -350,12 +350,12 @@ def test_face_atlas_keeps_detail_maps(tmp_path):
     doc["textures"] = [{"source": 0}, {"source": 0}]
     doc["buffers"][0]["byteLength"] = len(output)
     frame = face_fit.Frame(np.array([0, 0.6, 0.15]), 0.31, 0.8, 0)
-    data = face_fit.paint(
-        build_glb(doc, bytes(output)),
-        frame,
-        View(center=(0, 0.5, 0), width=1),
-        np.asarray(portrait()),
+    data = build_glb(doc, bytes(output))
+    projected, chosen, feather = face_fit.projection(
+        Character(data), frame, View(center=(0, 0.5, 0), width=1), 256
     )
+    assert feather.min() == 0 and feather.max() == 1
+    data = face_fit.paint(data, frame, projected, chosen, np.asarray(portrait()))
     result = Character(data)
     mat = result.doc["materials"][-1]
     assert mat["normalTexture"] == {"index": 0}
@@ -371,4 +371,4 @@ def test_occluded_skin_keeps_its_material():
     front = np.array([[0.15, 0.15, 1], [0.85, 0.15, 1], [0.5, 0.85, 1]])
     hidden = front - [0, 0, 0.4]
     triangles = np.stack([hidden, front])
-    np.testing.assert_array_equal(visible_triangles(triangles, 128), [False, True])
+    np.testing.assert_array_equal(visible_triangles(triangles, 128)[0], [False, True])

@@ -317,7 +317,10 @@ def run(path, out, only=None, *, base=None, move=None, left=None, right=None):
             glb, view, details["face"] = fit(glb, reference, view, temp)
         (temp / "character.glb").write_bytes(glb)
         exported = Character(glb)
-        exported.angles(view).save(temp / "angles.png")
+        yaw = details.get("face", {}).get("camera_yaw", 0)
+        exported.angles(view, degrees=(yaw - 45, yaw, yaw + 60)).save(
+            temp / "angles.png"
+        )
         save(
             temp / "report.json",
             {

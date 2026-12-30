@@ -8,8 +8,40 @@ from PIL import Image
 from scipy.sparse import csr_matrix
 
 from .glb_turn import build_glb, parse_glb
-from .photo_paint import _accessor, rasterize
+from .photo_paint import rasterize
 from .roblox_export import _append, _view_bytes
+
+
+def vertex_array(doc, binary, index):
+    """Read plain or interleaved glTF attributes within their declared buffer view."""
+    spec = doc["accessors"][index]
+    if "sparse" in spec:
+        raise ValueError("sparse attributes are unsupported")
+    view = doc["bufferViews"][spec["bufferView"]]
+    if view.get("buffer", 0) != 0 or "EXT_meshopt_compression" in view.get(
+        "extensions", {}
+    ):
+        raise ValueError("use an uncompressed embedded mesh")
+    dtype = np.dtype(
+        {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}[
+            spec["componentType"]
+        ]
+    )
+    width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[spec["type"]]
+    start = view.get("byteOffset", 0)
+    stride = view.get("byteStride", width * dtype.itemsize)
+    if start < 0 or stride < width * dtype.itemsize or spec["count"] <= 0:
+        raise ValueError("invalid vertex layout")
+    array = np.ndarray(
+        (spec["count"], width),
+        dtype,
+        buffer=memoryview(binary)[start : start + view["byteLength"]],
+        offset=spec.get("byteOffset", 0),
+        strides=(stride, dtype.itemsize),
+    )
+    if spec.get("normalized"):
+        return np.maximum(-1.0, array.astype("f") / np.iinfo(dtype).max)
+    return array
 
 
 def cross(points, faces):
@@ -30,13 +62,7 @@ class Surface:
             raise ValueError("use indexed, skinned triangles")
 
         def read(index):
-            spec = doc["accessors"][index]
-            if "sparse" in spec:
-                raise ValueError("sparse attributes are unsupported")
-            array = _accessor(doc, binary, index)
-            if spec.get("normalized"):
-                return array.astype("f") / np.iinfo(array.dtype).max
-            return array
+            return vertex_array(doc, binary, index)
 
         self.base = read(attr["POSITION"])
         if self.base.dtype != np.float32 or not np.isfinite(self.base).all():
@@ -49,7 +75,10 @@ class Surface:
             if "COLOR_0" in attr
             else np.ones_like(self.base)
         )
-        self.uv = read(attr["TEXCOORD_0"]) if "TEXCOORD_0" in attr else None
+        material = doc["materials"][part["material"]] if "material" in part else {}
+        texture = material.get("pbrMetallicRoughness", {}).get("baseColorTexture", {})
+        coords = f"TEXCOORD_{texture.get('texCoord', 0)}"
+        self.uv = read(attr[coords]) if coords in attr else None
         self.tinted = False
 
     @cached_property
@@ -230,9 +259,10 @@ class Character:
                     * pbr.get("baseColorFactor", [1] * 4)[:3]
                 )
                 if "baseColorTexture" in pbr:
-                    index = self.doc["textures"][pbr["baseColorTexture"]["index"]][
-                        "source"
-                    ]
+                    texture = self.doc["textures"][pbr["baseColorTexture"]["index"]]
+                    index = texture.get("extensions", {}).get(
+                        "EXT_texture_webp", texture
+                    )["source"]
                     if index not in textures:
                         data = _view_bytes(
                             self.doc,
