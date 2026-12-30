@@ -274,3 +274,36 @@ def test_picture_uses_studio_and_rolls_back_no_improvement(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="no candidate improved"):
         run(front, out, move="walk")
     assert (out / "current.json").read_bytes() == pointer
+
+
+def test_lower_vote_second_face_and_nose_shadow():
+    from image_to_3dlab.face_fit import landmarks
+    art=np.asarray(portrait()).copy()
+    eyes=[(88,98,36,90),(168,98,36,80)]
+    with pytest.raises(ValueError,match="ambiguous"):
+        landmarks(art,eyes+[(300,98,36,20),(380,98,36,20)])
+    art[145:150,100:157]=0
+    assert landmarks(art,eyes).mouth[1]>155
+
+
+def test_sideways_rig_does_not_rotate_skeleton(tmp_path,monkeypatch):
+    from image_to_3dlab import face_fit
+    from image_to_3dlab.character import View
+    path=tmp_path/"base.glb"
+    head(path)
+    model=Character(path.read_bytes())
+    part=model.parts[0]
+    part.points=part.base[:,[2,1,0]]*[1,1,-1]
+    part.points=part.points.astype("f")
+    model=Character(model.export())
+    points=model.parts[0].points.copy()
+    view=View(center=(0.,.5,0.),width=1.)
+    def boxes(rgb):
+        if (rgb[:,:,0]<200).sum()<8000:
+            return []
+        return [(176,196,72,16),(336,196,72,18)]
+    monkeypatch.setattr(face_fit,"detect_eyes",boxes)
+    frame=face_fit.locate(model,view)
+    assert frame.yaw==90
+    np.testing.assert_array_equal(points,model.parts[0].points)
+    np.testing.assert_allclose(frame.local(frame.origin+[0.,0.,-frame.scale]),[1,0,0],atol=1e-6)
